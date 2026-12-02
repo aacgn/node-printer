@@ -1,21 +1,25 @@
-name: CI for Main Branch
+name: Prebuild binaries
 
 on:
   push:
     branches:
       - main
+  pull_request:
 
 jobs:
   prebuild:
     name: Prebuild Binaries
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
         arch: [ia32, x64]
         runtime: [electron, node]
         target: [13.1.6, 22.0.0, 34.1.1]
     timeout-minutes: 30
+    env:
+      UPLOAD: ${{ github.event_name == 'push' && format('-u {0}', secrets.GITHUB_TOKEN) || '' }}
     steps:
       - if: ${{ matrix.os == 'ubuntu-latest' }}
         name: Setup Dependencies
@@ -24,16 +28,21 @@ jobs:
           sudo apt-get install -y g++-multilib gcc-multilib libcups2-dev linux-libc-dev
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node }}
+          node-version: 22.x
       - uses: actions/checkout@v4
       - run: npm i
-      - if: ${{ matrix.os == 'windows-latest' }}
+      - if: ${{ matrix.os == 'windows-latest' && matrix.arch == 'ia32' && matrix.runtime == 'electron' }}
+        name: Prebuild (ia32)
+        run: |
+          npm run apply-patches
+          npm run prebuild:ci -- --strip --runtime electron --target ${{ matrix.target }} --arch ia32 ${{ env.UPLOAD }}
+      - if: ${{ matrix.os == 'windows-latest' && (matrix.arch == 'x64' || matrix.runtime == 'node') }}
         name: Prebuild
         run: |
           npm run apply-patches
-          npm run prebuild:ci -- --strip --all --runtime ${{ matrix.runtime }} --arch ${{ matrix.arch }} -u ${{ secrets.GITHUB_TOKEN }}
+          npm run prebuild:ci -- --strip --all --runtime ${{ matrix.runtime }} --arch ${{ matrix.arch }} ${{ env.UPLOAD }}
       - if: ${{ matrix.os == 'ubuntu-latest' || matrix.os == 'macos-latest' }}
         name: Prebuild
         run: |
           npm run apply-patches
-          npm run prebuild:ci -- --strip --all --runtime ${{ matrix.runtime }} --arch x64 -u ${{ secrets.GITHUB_TOKEN }}
+          npm run prebuild:ci -- --strip --all --runtime ${{ matrix.runtime }} --arch x64 ${{ env.UPLOAD }}
