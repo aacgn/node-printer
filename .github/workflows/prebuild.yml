@@ -6,9 +6,28 @@ on:
       - main
   pull_request:
 
+permissions:
+  contents: write
+
 jobs:
-  prebuild:
-    name: Prebuild Binaries
+  release:
+    name: Ensure release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - if: ${{ github.event_name == 'push' }}
+        name: Create the release and tag if missing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="v$(node -p 'require("./package.json").version')"
+          echo "Release: $VERSION"
+          gh release view "$VERSION" >/dev/null 2>&1 || gh release create "$VERSION" --title "$VERSION" --notes "Prebuilt binaries for @aacgn/node-printer."
+
+  prebuild-ia32-x64:
+    name: Prebuild (ia32 + x64)
+    needs: release
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -17,6 +36,46 @@ jobs:
         arch: [ia32, x64]
         runtime: [electron, node]
         target: [13.1.6, 22.0.0, 34.1.1]
+    timeout-minutes: 60
+    env:
+      UPLOAD: ${{ github.event_name == 'push' && format('-u {0}', secrets.GITHUB_TOKEN) || '' }}
+    steps:
+      - if: ${{ matrix.os == 'ubuntu-latest' }}
+        name: Setup Dependencies
+        run: |
+          sudo apt-get update -y -qq
+          sudo apt-get install -y g++-multilib gcc-multilib libcups2-dev linux-libc-dev
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.x
+      - uses: actions/checkout@v4
+      - run: npm i --ignore-scripts
+      - if: ${{ matrix.os == 'windows-latest' }}
+        name: Prebuild
+        run: |
+          npm run apply-patches
+          npm run prebuild:ci -- --strip --runtime ${{ matrix.runtime }} --target ${{ matrix.target }} --arch ${{ matrix.arch }} ${{ env.UPLOAD }}
+      - if: ${{ matrix.os == 'ubuntu-latest' || matrix.os == 'macos-latest' }}
+        name: Prebuild
+        run: |
+          npm run apply-patches
+          npm run prebuild:ci -- --strip --runtime ${{ matrix.runtime }} --target ${{ matrix.target }} --arch x64 ${{ env.UPLOAD }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prebuilds-${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.runtime }}-${{ matrix.target }}
+          path: prebuilds/
+          if-no-files-found: ignore
+
+  prebuild-x64:
+    name: Prebuild (x64 only)
+    needs: release
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+        runtime: [electron]
+        target: [45.5.0]
     timeout-minutes: 30
     env:
       UPLOAD: ${{ github.event_name == 'push' && format('-u {0}', secrets.GITHUB_TOKEN) || '' }}
@@ -28,21 +87,15 @@ jobs:
           sudo apt-get install -y g++-multilib gcc-multilib libcups2-dev linux-libc-dev
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.x
+          node-version: 26.x
       - uses: actions/checkout@v4
-      - run: npm i
-      - if: ${{ matrix.os == 'windows-latest' && matrix.arch == 'ia32' && matrix.runtime == 'electron' }}
-        name: Prebuild (ia32)
+      - run: npm i --ignore-scripts
+      - name: Prebuild
         run: |
           npm run apply-patches
-          npm run prebuild:ci -- --strip --runtime electron --target ${{ matrix.target }} --arch ia32 ${{ env.UPLOAD }}
-      - if: ${{ matrix.os == 'windows-latest' && (matrix.arch == 'x64' || matrix.runtime == 'node') }}
-        name: Prebuild
-        run: |
-          npm run apply-patches
-          npm run prebuild:ci -- --strip --all --runtime ${{ matrix.runtime }} --arch ${{ matrix.arch }} ${{ env.UPLOAD }}
-      - if: ${{ matrix.os == 'ubuntu-latest' || matrix.os == 'macos-latest' }}
-        name: Prebuild
-        run: |
-          npm run apply-patches
-          npm run prebuild:ci -- --strip --all --runtime ${{ matrix.runtime }} --arch x64 ${{ env.UPLOAD }}
+          npm run prebuild:ci -- --strip --runtime ${{ matrix.runtime }} --target ${{ matrix.target }} --arch x64 ${{ env.UPLOAD }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prebuilds-${{ matrix.os }}-x64-${{ matrix.runtime }}-${{ matrix.target }}
+          path: prebuilds/
+          if-no-files-found: ignore
